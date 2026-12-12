@@ -1,0 +1,100 @@
+name: abd_lab3
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: travel
+      POSTGRES_USER: ${POSTGRES_USER:-travel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-travel}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./data:/bootstrap:ro
+      - ./models:/models:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d travel']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  db-bootstrap:
+    image: postgres:17-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: travel
+      PGUSER: ${POSTGRES_USER:-travel}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-travel}
+    volumes:
+      - ./data:/bootstrap:ro
+    command: [sh, /bootstrap/bootstrap.sh]
+    restart: "no"
+
+  airflow:
+    build: ./docker/airflow
+    command: standalone
+    depends_on:
+      db-bootstrap:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__WEBSERVER__DEFAULT_UI_TIMEZONE: Europe/Moscow
+      AIRFLOW_CONN_PG_TRAVEL: 'postgresql://${POSTGRES_USER:-travel}:${POSTGRES_PASSWORD:-travel}@postgres:5432/travel'
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8083}:8080"
+    volumes:
+      - airflow_data:/opt/airflow
+      - ./dags:/opt/airflow/dags:ro
+    healthcheck:
+      test: [CMD-SHELL, "curl --fail --silent http://localhost:8080/health > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+
+  superset:
+    build: ./docker/superset
+    depends_on:
+      db-bootstrap:
+        condition: service_completed_successfully
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-lab3-local-secret-change-for-shared-hosts-1234567890}
+      SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:-admin}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-admin12345}
+    ports:
+      - "127.0.0.1:${SUPERSET_PORT:-8088}:8088"
+    volumes:
+      - superset_home:/app/superset_home
+    command: [sh, /app/bootstrap.sh]
+    healthcheck:
+      test: [CMD-SHELL, "curl --fail --silent http://localhost:8088/health > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 90s
+
+  bi-provision:
+    image: python:3.11-alpine
+    depends_on:
+      superset:
+        condition: service_healthy
+    environment:
+      SUPERSET_URL: http://superset:8088
+      SUPERSET_USER: ${SUPERSET_ADMIN_USER:-admin}
+      SUPERSET_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-admin12345}
+      PUBLIC_SUPERSET_URL: http://localhost:${SUPERSET_PORT:-8088}
+      TRAVEL_DB_URI: 'postgresql+psycopg2://${POSTGRES_USER:-travel}:${POSTGRES_PASSWORD:-travel}@postgres:5432/travel'
+    volumes:
+      - ./bi:/bi:ro
+    command: [python, /bi/provision.py]
+    restart: "no"
+
+volumes:
+  postgres_data:
+  airflow_data:
+  superset_home:
